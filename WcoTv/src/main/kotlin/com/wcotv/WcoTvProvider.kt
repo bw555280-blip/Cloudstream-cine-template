@@ -44,7 +44,10 @@ class WcoTvProvider : MainAPI() {
             selectFirst("img[alt]")?.attr("alt").orEmpty().ifBlank { text() }
         }.trim().ifBlank { return null }
         val poster = fixUrlNull(selectFirst("img[src]")?.attr("src"))
-        return newAnimeSearchResponse(title, fixUrl(href), TvType.Anime) { this.posterUrl = poster }
+        return newAnimeSearchResponse(title, fixUrl(href), TvType.Anime) {
+            this.posterUrl = poster
+            this.posterHeaders = siteHeaders
+        }
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
@@ -141,6 +144,7 @@ class WcoTvProvider : MainAPI() {
 
         return newAnimeLoadResponse(title, pageUrl, TvType.Anime) {
             this.posterUrl = poster
+            this.posterHeaders = siteHeaders
             this.plot = plot
             this.tags = tags
             if (episodes != null) {
@@ -291,14 +295,16 @@ class WcoTvProvider : MainAPI() {
                 "Upgrade-Insecure-Requests" to "1",
             )
         )
-        val oldUrl = "$iframeDomain/inc/embed/video-js-old.php?n=$nonce"
+        // Keep the iframe's original query params (pid, etc.) and append the nonce, like the original does.
+        val query = uri.rawQuery?.let { "$it&" } ?: ""
+        val oldUrl = "$iframeDomain/inc/embed/video-js-old.php?${query}n=$nonce"
         val oldResp = app.get(oldUrl, headers = embedHeaders, cookies = jar)
         merge(oldResp)
         val oldBody = oldResp.text
         val useOld = oldResp.isSuccessful && "$.getJSON" in oldBody
 
         val playerBody = if (useOld) oldBody else {
-            app.get("$iframeDomain/inc/embed/video-js.php?n=$nonce", headers = embedHeaders, cookies = jar)
+            app.get("$iframeDomain/inc/embed/video-js.php?${query}n=$nonce", headers = embedHeaders, cookies = jar)
                 .also { merge(it) }.text
         }
 
@@ -307,7 +313,11 @@ class WcoTvProvider : MainAPI() {
         }
 
         val script = Jsoup.parse(playerBody, iframeDomain)
-            .selectFirst("script:containsData(getJSON)")?.data() ?: return false
+            .selectFirst("script:containsData(getJSON)")?.data()
+            ?: throw ErrorLoadingException(
+                "Player page had no video script (HTTP ${oldResp.code}): " +
+                    playerBody.replace(Regex("\\s+"), " ").take(200)
+            )
         val apiPath = script.substringAfter("$.getJSON(\"").substringBefore("\"")
         val requestUrl = iframeDomain + apiPath
 
@@ -324,7 +334,8 @@ class WcoTvProvider : MainAPI() {
         val json = JSONObject(resText)
         fun str(key: String): String? = if (json.isNull(key)) null else json.getString(key)
 
-        val server = str("server")?.takeIf { it.isNotBlank() } ?: return false
+        val server = str("server")?.takeIf { it.isNotBlank() }
+            ?: throw ErrorLoadingException("No server in video response: ${resText.take(200)}")
         var any = false
         listOf(480 to str("enc"), 720 to str("hd"), 1080 to str("fhd")).forEach { (q, token) ->
             if (token.isNullOrBlank()) return@forEach
@@ -348,4 +359,4 @@ class WcoTvProvider : MainAPI() {
         M3u8Helper.generateM3u8("$name Premium", playlist, "$iframeLink/").forEach(callback)
         return true
     }
-                             }
+}
