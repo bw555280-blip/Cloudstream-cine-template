@@ -3,10 +3,9 @@ package com.wcotv
 import android.util.Base64
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
-import com.lagradost.cloudstream3.utils.AppUtils.parseJson
-import kotlinx.coroutines.delay
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -156,13 +155,6 @@ class WcoTvProvider : MainAPI() {
 
     // ================================ Links ================================
 
-    private data class VideoResponse(
-        val server: String? = null,
-        val enc: String? = null, // 480p
-        val hd: String? = null,  // 720p
-        val fhd: String? = null, // 1080p
-    )
-
     private class CapacityException(msg: String) : Exception(msg)
 
     private val premiumMarkers = listOf(
@@ -208,9 +200,10 @@ class WcoTvProvider : MainAPI() {
         val script = document.selectFirst("script:containsData(decodeURIComponent)")?.data()
             ?: throw ErrorLoadingException("No script found in the episode page")
 
-        val list = parseJson<List<String>>(
-            "[${script.substringAfter("[").substringBefore("]").trim().removeSuffix(",")}]"
-        )
+        val list = Regex("\"([^\"]+)\"")
+            .findAll(script.substringAfter("[").substringBefore("]"))
+            .map { it.groupValues[1] }
+            .toList()
         val shift = script.substringAfterLast("- ").substringBefore(");").trim().toInt()
         val html = list.joinToString("") {
             (String(Base64.decode(it, Base64.DEFAULT)).replace(Regex("\\D"), "").toInt() - shift)
@@ -260,7 +253,7 @@ class WcoTvProvider : MainAPI() {
         runCatching { merge(app.get("$iframeDomain/assets/ads/advertisement.js", headers = navHeaders, cookies = jar)) }
 
         // 2. simulate script execution, then send the "clear" beacon
-        delay(300)
+        Thread.sleep(300)
         val nonce = ByteArray(16).also { Random.nextBytes(it) }.joinToString("") { "%02x".format(it) }
         val beaconBody = """{"nonce":"$nonce","status":"clear","id":"$pid"}"""
         merge(
@@ -282,7 +275,7 @@ class WcoTvProvider : MainAPI() {
         )
 
         // 3. server enforces an anti-bot delay after the beacon
-        delay(antiBotDelayMs)
+        Thread.sleep(antiBotDelayMs)
 
         // 4. fetch the real player page (old player first, fall back to video-js.php)
         val embedHeaders = chromeHeaders(
@@ -318,7 +311,7 @@ class WcoTvProvider : MainAPI() {
         val apiPath = script.substringAfter("$.getJSON(\"").substringBefore("\"")
         val requestUrl = iframeDomain + apiPath
 
-        val res = app.get(
+        val resText = app.get(
             requestUrl,
             headers = mapOf(
                 "User-Agent" to desktopUa,
@@ -327,11 +320,13 @@ class WcoTvProvider : MainAPI() {
                 "Origin" to iframeDomain,
             ),
             cookies = jar,
-        ).parsed<VideoResponse>()
+        ).text
+        val json = JSONObject(resText)
+        fun str(key: String): String? = if (json.isNull(key)) null else json.getString(key)
 
-        val server = res.server ?: return false
+        val server = str("server")?.takeIf { it.isNotBlank() } ?: return false
         var any = false
-        listOf(480 to res.enc, 720 to res.hd, 1080 to res.fhd).forEach { (q, token) ->
+        listOf(480 to str("enc"), 720 to str("hd"), 1080 to str("fhd")).forEach { (q, token) ->
             if (token.isNullOrBlank()) return@forEach
             any = true
             callback(
