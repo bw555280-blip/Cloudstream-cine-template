@@ -1,0 +1,8 @@
+{
+  "name": "WcoTv Repo",
+  "description": "WcoTv extension for CloudStream",
+  "manifestVersion": 1,
+  "pluginLists": [
+    "https://raw.githubusercontent.com/bw555280-blip/Cloudstream-cine-template/builds/plugins.json"
+  ]
+}
