@@ -278,10 +278,7 @@ class WcoTvProvider : MainAPI() {
             )
         )
 
-        // 3. server enforces an anti-bot delay after the beacon
-        Thread.sleep(antiBotDelayMs)
-
-        // 4. fetch the real player page (old player first, fall back to video-js.php)
+        // 3+4. fetch the real player page right away; only wait out the anti-bot delay if the server isn't ready.
         val embedHeaders = chromeHeaders(
             mapOf(
                 "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
@@ -298,26 +295,34 @@ class WcoTvProvider : MainAPI() {
         // Keep the iframe's original query params (pid, etc.) and append the nonce, like the original does.
         val query = uri.rawQuery?.let { "$it&" } ?: ""
         val oldUrl = "$iframeDomain/inc/embed/video-js-old.php?${query}n=$nonce"
-        val oldResp = app.get(oldUrl, headers = embedHeaders, cookies = jar)
-        merge(oldResp)
-        val oldBody = oldResp.text
-        val useOld = oldResp.isSuccessful && "$.getJSON" in oldBody
+        val newUrl = "$iframeDomain/inc/embed/video-js.php?${query}n=$nonce"
 
-        val playerBody = if (useOld) oldBody else {
-            app.get("$iframeDomain/inc/embed/video-js.php?${query}n=$nonce", headers = embedHeaders, cookies = jar)
-                .also { merge(it) }.text
+        var playerBody = ""
+        var lastCode = 0
+        var script: String? = null
+        // First try immediately (a browser gets the player instantly), then fall back to the full wait.
+        for (waitMs in listOf(0L, antiBotDelayMs)) {
+            if (waitMs > 0) Thread.sleep(waitMs)
+            val oldResp = app.get(oldUrl, headers = embedHeaders, cookies = jar)
+            merge(oldResp)
+            lastCode = oldResp.code
+            val oldBody = oldResp.text
+            playerBody = if (oldResp.isSuccessful && "$.getJSON" in oldBody) oldBody else {
+                app.get(newUrl, headers = embedHeaders, cookies = jar).also { merge(it) }.text
+            }
+            if (capacityMarkers.any { it in playerBody.lowercase() }) {
+                throw CapacityException("WCO's free servers are full. Try again later or use WCO Premium.")
+            }
+            script = Jsoup.parse(playerBody, iframeDomain)
+                .selectFirst("script:containsData(getJSON)")?.data()
+            if (script != null) break
         }
-
-        if (capacityMarkers.any { it in playerBody.lowercase() }) {
-            throw CapacityException("WCO's free servers are full. Try again later or use WCO Premium.")
-        }
-
-        val script = Jsoup.parse(playerBody, iframeDomain)
-            .selectFirst("script:containsData(getJSON)")?.data()
-            ?: throw ErrorLoadingException(
-                "Player page had no video script (HTTP ${oldResp.code}): " +
+        if (script == null) {
+            throw ErrorLoadingException(
+                "Player page had no video script (HTTP $lastCode): " +
                     playerBody.replace(Regex("\\s+"), " ").take(200)
             )
+        }
         val apiPath = script.substringAfter("$.getJSON(\"").substringBefore("\"")
         val requestUrl = iframeDomain + apiPath
 
