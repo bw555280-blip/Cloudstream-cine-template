@@ -1,5 +1,5 @@
 // Plugin version
-version = 2
+version = 3
 
 cloudstream {
     description = "Anime and cartoons from wco.tv"
